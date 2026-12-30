@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>check-loop</title>
-<meta name="description" content="Codex reviews your plans, research and code before you trust them. A Claude Code and pi plugin where only verified, cited findings can block.">
+<meta name="description" content="Codex reviews your plans, research and code before you trust them, with Gemini as an optional second reviewer. A Claude Code and pi plugin where only verified, cited findings can block.">
 <link rel="canonical" href="https://checkloop.dev/">
 <meta property="og:title" content="check-loop">
 <meta property="og:url" content="https://checkloop.dev/">
@@ -414,8 +414,8 @@ td:nth-child(2) { color: var(--warm); }
 <main>
   <section id="top" class="slide landing" data-title="Quick start" aria-label="check-loop quick start">
     <div class="quick">
-      <p class="tagline">Codex reviews your plans, research and code.<span>A Claude Code and pi plugin. Only findings with verified evidence block.</span></p>
-      <p class="badges lbl"><span>Claude Code 2.1.257+</span><span>pi</span><span>Reviewed by Codex</span><span>MIT license</span></p>
+      <p class="tagline">Codex reviews your plans, research and code. Add Gemini for a second review.<span>A Claude Code and pi plugin. Only findings with verified evidence block.</span></p>
+      <p class="badges lbl"><span>Claude Code 2.1.257+</span><span>pi</span><span>Codex</span><span>Gemini optional</span><span>MIT license</span></p>
       <div class="qs">
         <div class="qs-head lbl"><span>Quick start</span><span class="qs-tabs" role="tablist" aria-label="Agent"><button type="button" class="qs-tab" role="tab" data-agent="claude" aria-selected="true">Claude Code</button><button type="button" class="qs-tab" role="tab" data-agent="pi" aria-selected="false">pi</button></span></div>
         <div class="qs-rows" data-agent="claude">
@@ -430,7 +430,7 @@ td:nth-child(2) { color: var(--warm); }
           <div class="qs-row"><span class="qs-n">3</span><span class="qs-p" aria-hidden="true">&gt;</span><code>/skill:check-loop path/to/plan.md</code><span class="where lbl">pi</span><button type="button" class="copy-btn" data-copy>Copy</button></div>
         </div>
       </div>
-      <p class="hint">No API key. It uses your Codex login.</p>
+      <p class="hint">No API key. It uses your Codex login, and your Antigravity login if you add Gemini.</p>
     </div>
   </section>
 
@@ -438,14 +438,14 @@ td:nth-child(2) { color: var(--warm); }
     <div class="doc-inner">
       <div class="head reveal">
         <p class="section-label lbl">01 / What you get <span>4 skills</span></p><h2>what you <em>get</em></h2>
-        <p class="lede">Your session model is the orchestrator. It runs the workflow and opens every cited source before acting on a finding. Codex reviews in a read-only sandbox.</p>
+        <p class="lede">Your session model is the orchestrator. It runs the workflow and opens every cited source before acting on a finding. Codex reviews in a read-only sandbox. Turn on Gemini and both review in parallel, without seeing each other's findings.</p>
       </div>
       <div class="body reveal">
         <div class="grid g4">
           <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM9 10h7M9 14h7M9 18h4"/></svg><span class="kind plan">Plan</span></div><h3>Review a plan</h3><p>One broad review, then later rounds check only the fixes. Six rounds by default, or one pass with <code>--quick</code>. Picks up where it left off if interrupted.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop path/to/plan.md</pre></div></div>
-          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L21 21"/></svg><span class="kind research">Research</span></div><h3>Research a question</h3><p>Writes a sourced draft and Codex checks it. You get one Markdown report with sources and open questions. No code.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:research "question"</pre></div></div>
-          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l12 8-12 8z"/></svg><span class="kind execute">Execute</span></div><h3>Execute a plan</h3><p>The runner snapshots the tree before each step, without staging. A fresh subagent builds the step, your checks run, and Codex reviews the diff since the snapshot. A step gets three fix attempts. Nothing is committed or pushed without your approval.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:execute path/to/plan.md</pre></div></div>
-          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4"/></svg><span class="kind">Settings</span></div><h3>Pick the reviewer</h3><p>Set the Codex model, effort, round limit and implementer model, for all projects or just one. Unset values use your Codex and session defaults.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:settings</pre></div></div>
+          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L21 21"/></svg><span class="kind research">Research</span></div><h3>Research a question</h3><p>Writes a sourced draft and your reviewers check it. You get one Markdown report with sources and open questions. No code.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:research "question"</pre></div></div>
+          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l12 8-12 8z"/></svg><span class="kind execute">Execute</span></div><h3>Execute a plan</h3><p>The runner snapshots the tree before each step, without staging. A fresh subagent builds the step, your checks run, and your reviewers check the diff since the snapshot. A step gets three fix attempts. Nothing is committed or pushed without your approval.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:execute path/to/plan.md</pre></div></div>
+          <div class="feat"><div class="top"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 4v4M9 10v4M17 16v4"/></svg><span class="kind">Settings</span></div><h3>Pick the reviewers</h3><p>Set the Codex model, effort, round limit and implementer model, or turn on Gemini, for all projects or just one. Unset values use your Codex and session defaults.</p><div class="code"><div class="code-bar lbl"><span class="dots" aria-hidden="true">● ● ●</span><span>claude code</span><button type="button" class="copy" data-copy>Copy <span aria-hidden="true">→</span></button></div><pre>/check-loop:settings</pre></div></div>
         </div>
       </div>
     </div>
@@ -455,7 +455,7 @@ td:nth-child(2) { color: var(--warm); }
     <div class="doc-inner">
       <div class="head reveal">
         <p class="section-label lbl">02 / Watch it run <span>3 skills</span></p><h2>watch it <em>run</em></h2>
-        <p class="lede">Codex raises findings with citations. The orchestrator opens each cited line, then accepts, rejects or counters. You see one summary line per round.</p>
+        <p class="lede">Reviewers raise findings with citations. The orchestrator opens each cited line, then accepts, rejects or counters. You see one summary line per round.</p>
       </div>
       <div class="body reveal main-first">
         <div class="code demo">
@@ -483,7 +483,7 @@ td:nth-child(2) { color: var(--warm); }
       <div class="body reveal main-first">
         <div class="flow-cols">
           <div class="pipe">
-            <div class="node"><span class="lbl">In</span>Codex raises a finding</div>
+            <div class="node"><span class="lbl">In</span>Codex or Gemini raises a finding</div>
             <div class="stage">
               <h3><b>01</b> The orchestrator checks the citation</h3>
               <div class="rule"><span class="if">VERIFIED, critical or important</span><span class="to" aria-hidden="true">→</span><span class="then block">Blocks until accepted, rejected or countered</span></div>
@@ -502,10 +502,10 @@ td:nth-child(2) { color: var(--warm); }
 <span class="c">UNVERIFIED</span>  evidence missing or inaccessible</pre></div>
             <div class="callout">
               <h3>A failure is never approval</h3>
-              <p>A failed, empty or timed-out review is retried once, then the run stops. If blockers stall or the round limit is reached, you decide what happens next.</p>
+              <p>A failed, empty or timed-out review is retried once, then the run stops. With two reviewers, both must finish. If blockers stall or you hit the round limit, you decide.</p>
             </div>
             <div class="callout warn">
-              <p>Secrets are redacted from everything Codex is sent, and step reviews omit <code>.env</code>, secret and credential files. Codex can still read the checkout, so keep secrets in ignored paths.</p>
+              <p>Known secret formats are redacted, and step reviews omit <code>.env</code>, secret and credential files. Reviewers can still open other files on your machine, so keep secrets out of the checkout.</p>
             </div>
           </div>
         </div>
@@ -552,7 +552,7 @@ codex login</pre></div>
           </div>
         </div>
         <div class="grid g4">
-          <div class="fix"><h3>Status: ready</h3><p><code>codex-invoke.mjs setup</code> confirms Codex is installed and signed in, not model access.</p></div>
+          <div class="fix"><h3>Status: ready</h3><p><code>codex-invoke.mjs setup</code> confirms Codex is installed and signed in, and that <code>agy</code> lists your Gemini model if you set one. It doesn't check model access.</p></div>
           <div class="fix"><h3>Wrong reviewer</h3><p>Unsupported or mismatched settings fail. It never swaps reviewers silently.</p></div>
           <div class="fix"><h3>Uncommitted work</h3><p><code>execute</code> asks first: use a separate worktree, or include your changes.</p></div>
           <div class="fix"><h3>Update</h3><p><code>/plugin marketplace update lordknows13-check-loop</code>, then <code>/plugin update check-loop@lordknows13-check-loop</code>. Settings carry over.</p></div>
@@ -574,6 +574,7 @@ codex login</pre></div>
             <tbody>
               <tr><td><code>model</code></td><td>your Codex config</td><td>Codex reviewer model ID, or <code>default</code>.</td></tr>
               <tr><td><code>effort</code></td><td>your Codex config</td><td>Reviewer reasoning effort, or <code>default</code>.</td></tr>
+              <tr><td><code>geminiModel</code></td><td>off</td><td>Second reviewer, such as <code>gemini-4-neon-high</code>. Needs the <a href="https://antigravity.google/docs/cli/headless">Antigravity CLI</a>. Sends review content to Google.</td></tr>
               <tr><td><code>maxRounds</code></td><td>6</td><td>Plan and research round limit, 1 to 40.</td></tr>
               <tr><td><code>implementerModel</code></td><td>your session model</td><td>Subagent model for <code>execute</code>, such as <code>opus</code> or a pi <code>provider/id</code>.</td></tr>
             </tbody>
@@ -583,7 +584,7 @@ codex login</pre></div>
           <div class="copyable"><div class="card-head"><h3>From the CLI</h3><button type="button" class="copy lbl" data-copy>Copy <span aria-hidden="true">→</span></button></div>
             <pre class="cmd">node plugins/check-loop/scripts/codex-invoke.mjs config --project --effort high</pre>
           </div>
-          <div><h3>What's new in 5.3.0</h3><p>Fixes that grow the diff get cut back before re-review, plan review runs 3 rounds unless the plan touches security, auth, data loss, or concurrency, and pull requests get a stamp naming the actual reviewer model. Ideas borrowed from <a href="https://github.com/t3dotgg/tstack/blob/main/skills/sol-loop/SKILL.md">sol-loop</a>.</p></div>
+          <div><h3>What's new in 5.4.0</h3><p>Gemini can review alongside Codex. Findings show who raised them, and each reviewer confirms the fixes for its own. Ideas borrowed from <a href="https://github.com/tznthou/claude-prism">claude-prism</a> and <a href="https://github.com/t3dotgg/tstack/blob/main/skills/council/SKILL.md">council</a>.</p></div>
           <div><h3>Develop</h3><p>The loop lives in <code>scripts/lib/review-loop.mjs</code>. <code>node --test tests/</code> runs without model access.</p>
             <div class="links lbl">
               <a href="https://github.com/Novacon/check-loop">GitHub <span aria-hidden="true">↗</span></a>
@@ -645,15 +646,15 @@ const RUNS = {
   plan: [
     ['in', '/check-loop plans/rate-limit.md'],
     ['sub', 'Reading the plan and 6 repository files'],
-    ['sub', 'Round 1 → Codex, read-only'],
-    ['sum', 'Round 1/6 (reviewer Codex default/Codex default): <b class="b">2 new blocker(s) (F1, F2)</b>, 1 note(s).'],
+    ['sub', 'Round 1 → Codex and Gemini in parallel, read-only'],
+    ['sum', 'Round 1/6 (reviewer Codex default/Codex default + Gemini (requested gemini-4-neon-high)): <b class="b">2 new blocker(s) (F1, F2)</b>, 1 note(s).'],
     ['sub', 'F1 [critical · VERIFIED] Limiter counters live in process memory; a deploy resets them'],
-    ['cite', 'cites src/limiter.ts:42'],
+    ['cite', 'raised by Codex and Gemini · cites src/limiter.ts:42'],
     ['act', 'opened src/limiter.ts:42 · confirmed · ACCEPT, plan moves counters to Redis'],
     ['sub', 'F2 [important · VERIFIED] Migration drops the user_id index before the backfill'],
-    ['cite', 'cites db/migrations/014.sql:9'],
+    ['cite', 'raised by Gemini · cites db/migrations/014.sql:9'],
     ['act', 'opened 014.sql and 015.sql · index is rebuilt in 015 · REJECT'],
-    ['sub', 'Round 2 → Codex, diff since round 1 only'],
+    ['sub', 'Round 2 → Codex and Gemini, diff since round 1 only'],
     ['sum', 'Round 2/6: <span class="ok">1 fixed</span>.'],
     ['sum', '<span class="ok">CONVERGED</span> — 2/6 round(s). Rejected: F2, index is rebuilt in 015.sql.'],
   ],

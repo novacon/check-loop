@@ -1,7 +1,7 @@
 {
   "name": "check-loop",
   "version": "5.4.0",
-  "description": "Plan refinement, research, and execution with fresh implementer subagents and configurable Codex review",
+  "description": "Plan refinement, research, and execution with fresh implementer subagents and configurable Codex review, plus optional Gemini review",
   "author": {
     "name": "lordknows13"
   },

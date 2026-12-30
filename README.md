@@ -6,7 +6,7 @@
 </p>
 
 
-check-loop is a plugin for Claude Code and pi that asks Codex to review a plan before you build it, check a research draft, or review code as you work through an approved plan.
+check-loop is a plugin for Claude Code and pi that asks Codex, and optionally Gemini, to review a plan before you build it, check a research draft, or review code as you work through an approved plan.
 
 The model your session runs on is the orchestrator. It runs the workflow and checks the review findings. A fresh subagent implements each step on the same model unless you set an implementer model. Codex reviews the work with the model and reasoning effort you choose, or with your Codex defaults. You can add Gemini as a second, independent reviewer.
 
@@ -16,7 +16,7 @@ Current version: 5.4.0. The first release shipped in March 2026, ten days before
 
 ## Install
 
-You need Claude Code 2.1.257 or later or pi, plus Node.js 18 or later and an authenticated Codex CLI.
+You need Claude Code 2.1.257 or later or pi, plus Node.js 18 or later and an authenticated Codex CLI. Gemini reviews also need the Antigravity CLI (`agy`), signed in.
 
 Install Codex and sign in from your terminal:
 
@@ -116,7 +116,7 @@ You can omit the plan path or research question when the conversation already id
 /check-loop:settings
 ```
 
-You can change the Codex model, reasoning effort, plan and research round limit, and implementer model. For example:
+You can change the Codex model, reasoning effort, plan and research round limit, implementer model, and Gemini reviewer. For example:
 
 ```text
 /check-loop:settings Use the Codex default model, high effort, and six review rounds for my user settings.
@@ -130,9 +130,9 @@ You can change the Codex model, reasoning effort, plan and research round limit,
 | Gemini model | Off | A model ID listed by `agy models`, or `default` to turn it off |
 | Implementer model | Your session model | A model name your host accepts for subagents, such as `opus` or `sonnet` in Claude Code or `provider/id` in pi, or `default` |
 
-Ask for user-wide settings or project-only settings. Model, effort, and round limit apply to Codex. The implementer model applies only to the subagents that `execute` starts. The round limit applies to plans and research and does not change execution's three-fix limit.
+Ask for user-wide settings or project-only settings. Model and effort apply to Codex. The Gemini model ID already includes its effort level. The implementer model applies only to the subagents that `execute` starts. The round limit applies to plans and research, covers both reviewers, and does not change execution's three-fix limit.
 
-Each plan or research run keeps the round limit and reviewer it started with. Reviews stop early when no verified blocker remains.
+Each plan or research run keeps the round limit and reviewers it started with. Reviews stop early when no verified blocker remains.
 
 ### Settings files and CLI
 
@@ -143,7 +143,7 @@ Each setting uses the first value defined in this order:
 3. `~/.claude/check-loop/config.json`.
 4. The plugin default.
 
-`CLAUDE_CONFIG_DIR` changes the user configuration directory. An omitted key inherits the next level. A `null` model or effort selects Codex's own setting, and a `null` implementer model selects the session model, even when a lower level specifies a different value.
+`CLAUDE_CONFIG_DIR` changes the user configuration directory. An omitted key inherits the next level. A `null` model or effort selects Codex's own setting, a `null` implementer model selects the session model, and a `null` Gemini model turns Gemini off, even when a lower level specifies a different value.
 
 From a clone of this repository, you can inspect or change settings directly:
 
@@ -154,6 +154,9 @@ node plugins/check-loop/scripts/codex-invoke.mjs config
 # Save user-wide settings.
 node plugins/check-loop/scripts/codex-invoke.mjs config \
   --model YOUR_CODEX_MODEL_ID --effort high --max-rounds 6
+
+# Turn on Gemini as a second reviewer. Use "default" to turn it off.
+node plugins/check-loop/scripts/codex-invoke.mjs config --gemini-model gemini-4-neon-high
 
 # Change only the current project's effort.
 node plugins/check-loop/scripts/codex-invoke.mjs config --project --effort medium
@@ -167,7 +170,7 @@ Setters preserve the other saved keys. They write user-wide settings unless you 
 
 ## How reviews work
 
-Codex must cite a plan passage, source file, command result, or research source for each finding. Findings carry one of these evidence labels:
+Reviewers must cite a plan passage, source file, command result, or research source for each finding. Findings carry one of these evidence labels:
 
 - `VERIFIED` means the cited source supports the claim.
 - `INFERENCE` means the source suggests a conclusion that has not been reproduced.
@@ -175,9 +178,9 @@ Codex must cite a plan passage, source file, command result, or research source 
 
 Only verified critical or important findings can block progress. The orchestrator checks the citation and records whether it accepts, rejects, or counters the finding. Minor findings, inferences, and unanswered questions remain in the report without blocking the work.
 
-After the first round, a new finding can block only if the revision introduced it or it is a verified critical defect the first round missed. Codex can dispute a rejected finding once, with new evidence. The runner drops repeats of findings that already have a decision.
+After the first round, a new finding can block only if the revision introduced it or it is a verified critical defect the first round missed. A reviewer can dispute its own rejected finding once, with new evidence. The runner drops repeats of findings that already have a decision.
 
-The reviewer runs in a read-only sandbox on your repository. The scripts redact credential-shaped values from every payload they send and from saved run state. Step reviews omit diffs of files matching `*.env*`, `*.secret*`, `*credentials*`, or `**/secrets/**`, and report which paths they withheld. The reviewer can still open any file on disk, so keep secrets out of the checkout or in ignored paths.
+Codex runs in a read-only sandbox on your repository. The scripts redact credential-shaped values from every payload they send and from saved run state. Step reviews omit diffs of files matching `*.env*`, `*.secret*`, `*credentials*`, or `**/secrets/**`, and report which paths they withheld. Codex can still open any file on disk, so keep secrets out of the checkout or in ignored paths.
 
 Gemini has no read-only mode in `agy`, so each turn passes deny rules that block file writes, shell commands, and MCP tools. Web reads are allowed only for research. Protected files in the workspace and common credential folders in your home directory are blocked by exact path, and the list is rebuilt before every turn. That list skips `.git` and `node_modules`, and does not cover unusual letter case such as `.eNv` on filesystems that ignore case. `agy` cannot confine reads to one folder, so other files on disk remain readable. `agy` also cuts off long prompts without an error, so the plugin refuses to send Gemini more than 180,000 bytes.
 

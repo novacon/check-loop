@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "lordknows13-check-loop",
-  "description": "Plan refinement, research, and execution with fresh implementer subagents and configurable Codex review",
+  "description": "Plan refinement, research, and execution with fresh implementer subagents and configurable Codex review, plus optional Gemini review",
   "owner": {
     "name": "lordknows13"
   },
