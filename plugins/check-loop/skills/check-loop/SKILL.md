@@ -8,7 +8,7 @@ argument-hint: "[--quick] [plan-path]"
 
 ## Overview
 
-The orchestrator owns the plan. The configured Codex reviewer critiques it in one persistent read-only thread. `codex-invoke.mjs round` runs the loop mechanics: it builds every reviewer prompt, redacts secrets, sends the whole plan only once and a diff afterwards, numbers findings, keeps the decision ledger, suppresses repeats, detects stalls, enforces the round limit, and saves resumable state. The orchestrator checks evidence, decides, and edits the plan.
+The orchestrator owns the plan. The configured Codex reviewer, and Gemini when enabled, critique it in persistent read-only threads. `codex-invoke.mjs round` runs the loop mechanics: it builds every reviewer prompt, redacts secrets, sends the whole plan only once and a diff afterwards, numbers findings, keeps the decision ledger, suppresses repeats, detects stalls, enforces the round limit, and saves resumable state. The orchestrator checks evidence, decides, and edits the plan.
 
 **Core principle:** No evidence, no blocking finding. A confident reviewer statement is still only a claim until the orchestrator checks its source.
 
@@ -76,9 +76,13 @@ Act on `next`:
 | `stalled` | The same blockers survived two closure rounds, or a confirmed fix came back. Ask the user before adjudicating (see below). |
 | `cap` | The round limit is reached with fixes applied but unreviewed. Ask the user (see below). |
 | `done` | Finish with the report. |
-| `retry` | The reviewer turn failed or timed out; nothing was recorded. Rerun the identical command once. If it fails again, stop and show the error. |
+| `retry` | The reviewer turn failed or timed out; nothing was recorded. Rerun the identical command once. If it fails again, stop and show the error. If Gemini is the one that keeps failing (`failedReviewers`), offer *Continue without Gemini* (add `--drop-gemini`) or *Stop here*. Never add that flag without the user's choice. |
 
 A nonzero exit or `status: 1` is never a review result and never approval. Malformed reviewer output also fails without recording anything.
+
+## Two reviewers
+
+When a Gemini model is configured, `round` asks Codex and Gemini in parallel and returns only when both finish. One failed reviewer makes the whole round incomplete; a retry reruns only the failed one if the repository is unchanged, and both otherwise. `raisedBy` names who reported each finding. Two reviewers raising the same concern is not evidence: check the source either way. They may also describe one defect as two findings; decide each, and make one fix. Gemini's model is reported as requested because `agy` does not confirm it.
 
 ## Adjudication
 

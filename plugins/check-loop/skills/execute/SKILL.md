@@ -29,7 +29,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" setup --cwd "$(pwd)"
 node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" config --cwd "$(pwd)"
 ```
 
-Proceed only on `Status: ready`. `config` prints `model`, `effort`, `maxRounds`, and `implementerModel`. The first review turn freezes the reviewer model and effort for the execution; an explicit model or effort that is unavailable or substituted fails rather than switching reviewers. `maxRounds` does not apply here: every step gets one review plus at most three fix re-reviews. `implementerModel` null means implementers inherit the session model.
+Proceed only on `Status: ready`. `config` prints `model`, `effort`, `maxRounds`, `implementerModel`, and `geminiModel`. The first review turn freezes the reviewer models and effort for the execution; an explicit model or effort that is unavailable or substituted fails rather than switching reviewers. `maxRounds` does not apply here: every step gets one review plus at most three fix re-reviews. `implementerModel` null means implementers inherit the session model.
 
 ### Working-tree ownership
 
@@ -92,9 +92,13 @@ Show the user only `summary`. If `omittedProtectedPaths` is nonempty, say which 
 | `stalled` | The same blockers survived two rounds or a confirmed fix came back. Ask the user: *Keep fixing*, *Waive these risks*, or *Stop here*. |
 | `cap` | Three fix attempts are spent with fixes unreviewed. Ask the user: *Accept as is* or *Stop here*. |
 | `done` | The step is complete. |
-| `retry` | The reviewer turn failed; nothing was recorded. Rerun the identical command once, then stop with the error. |
+| `retry` | The reviewer turn failed; nothing was recorded. Rerun the identical command once, then stop with the error. If Gemini is the one that keeps failing (`failedReviewers`), offer *Continue without Gemini* (add `--drop-gemini`) or *Stop here*. Never add that flag without the user's choice. Dropping lasts for the rest of the execution. |
 
 A nonzero exit or `status: 1` is never a review result and never approval.
+
+#### Two reviewers
+
+When a Gemini model is configured, `step` asks Codex and Gemini in parallel and returns only when both finish. One failed reviewer makes the whole round incomplete; a retry reruns only the failed one if the repository is unchanged, and both otherwise. `raisedBy` names who reported each finding. Two reviewers raising the same concern is not evidence: check the source either way. They may also describe one defect as two findings; decide each, and make one fix. Gemini's model is reported as requested because `agy` does not confirm it.
 
 ### 4. Adjudicate
 
@@ -126,7 +130,7 @@ The runner refuses a decision set that misses a pending ID or lacks a reason, an
 Step N: COMPLETE
 Implementation: IMPLEMENTER_MODEL or session model
 Validation: commands and outcomes
-Codex (model, effort): outcome from `summary` [after N fix attempts]
+Codex (model, effort) [+ Gemini (requested model)]: outcome from `summary` [after N fix attempts]
 Adjudication: accepted S... | rejected S... | countered S...
 Open questions: S... or none
 ```
@@ -146,9 +150,9 @@ The final contract is the locked plan's acceptance criteria. Adjudicate and fix 
 
 ## Final approval gate
 
-Present the plan path and base commit, completed steps, changed files, exact validation commands and outcomes, runtime evidence, the accepted, rejected, and countered findings, open questions and residual risks, the final review outcome with actual model and effort, and `git status`.
+Present the plan path and base commit, completed steps, changed files, exact validation commands and outcomes, runtime evidence, the accepted, rejected, and countered findings, open questions and residual risks, the final review outcome with the actual Codex model and effort (and the requested Gemini model, when used), and `git status`. Include the output of `report --cwd "$(pwd)" --plan PLAN_PATH --step final`, which shows results per reviewer when Gemini took part.
 
-If the user cancels, stop, leave every change visible and uncommitted, and report `CANCELLED — NOT APPROVED`. Otherwise ask whether to commit and push. Until the user explicitly approves, do neither. If approved, create only the requested commits and push only the requested branch. When updating a pull request, add `Reviewed with check-loop: N review rounds with MODEL` to its description, using the actual model from the result JSON; add `on EFFORT` only if the result reported it, and add `Codex verdict: approved` only if the final review converged.
+If the user cancels, stop, leave every change visible and uncommitted, and report `CANCELLED — NOT APPROVED`. Otherwise ask whether to commit and push. Until the user explicitly approves, do neither. If approved, create only the requested commits and push only the requested branch. When updating a pull request, add `Reviewed with check-loop: N review rounds with MODEL` to its description, using the actual Codex model from the result JSON, plus `and Gemini (requested MODEL)` when it took part; add `on EFFORT` only if the result reported it, and add `Codex verdict: approved` only if the final review converged.
 
 ## Common mistakes
 

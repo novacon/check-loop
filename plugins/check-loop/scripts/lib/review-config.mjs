@@ -2,12 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const SETTING_KEYS = ["model", "effort", "maxRounds", "implementerModel"];
+const SETTING_KEYS = ["model", "effort", "maxRounds", "implementerModel", "geminiModel"];
 const DEFAULT_SETTINGS = Object.freeze({
   model: null,
   effort: null,
   maxRounds: 6,
   implementerModel: null,
+  geminiModel: null,
 });
 
 function hasOwn(value, key) {
@@ -39,7 +40,7 @@ function validateSettings(settings, source) {
     }
   }
 
-  for (const key of ["model", "effort", "implementerModel"]) {
+  for (const key of ["model", "effort", "implementerModel", "geminiModel"]) {
     if (!hasOwn(settings, key)) {
       continue;
     }

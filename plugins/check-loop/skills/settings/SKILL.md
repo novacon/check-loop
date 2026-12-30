@@ -1,7 +1,7 @@
 ---
 name: settings
-description: Inspects or changes the Codex reviewer model, reasoning effort, and review-round limit for check-loop.
-argument-hint: "[--project] [--model ID|default] [--effort LEVEL|default] [--max-rounds N] [--implementer-model ID|default]"
+description: Inspects or changes the Codex reviewer model, reasoning effort, review-round limit, and optional Gemini reviewer for check-loop.
+argument-hint: "[--project] [--model ID|default] [--effort LEVEL|default] [--max-rounds N] [--implementer-model ID|default] [--gemini-model ID|default]"
 ---
 
 # Check-loop settings
@@ -15,7 +15,7 @@ Inspect and change only the settings the user requests. Do not edit configuratio
 Treat `$ARGUMENTS` as flags for:
 
 ```text
-config [--cwd PATH] [--project] [--model ID|default] [--effort LEVEL|default] [--max-rounds N] [--implementer-model ID|default]
+config [--cwd PATH] [--project] [--model ID|default] [--effort LEVEL|default] [--max-rounds N] [--implementer-model ID|default] [--gemini-model ID|default]
 ```
 
 Resolve `TARGET_CWD` from `--cwd` when supplied; otherwise use the current working directory. Use that same absolute target for inspection, project scope, and the write command. Do not treat `--cwd` as a setting to persist.
@@ -24,6 +24,7 @@ Resolve `TARGET_CWD` from `--cwd` when supplied; otherwise use the current worki
 - `--model default` and `--effort default` store `null`, clearing that scope's override so Codex configuration is inherited.
 - `--max-rounds` must be an integer from 1 through 40. Its default is 6.
 - `--implementer-model` sets the model `execute` requests for its implementer and fixer subagents. It is not a Codex setting. `default` stores `null`, which inherits the session model. Use the host's model naming: a Claude Code alias or ID such as `opus` or `sonnet`, or a pi `provider/id`.
+- `--gemini-model` turns on Gemini as a second reviewer in `check-loop`, `research`, and `execute`, using an exact ID from `agy models` such as `gemini-4-neon-high`. `default` stores `null`, which turns it off. It needs the Antigravity CLI (`agy`), signed in. Tell the user that it sends review content to Google.
 - Reject unexpected options and positional arguments. Never silently ignore a requested setting.
 
 Settings resolve independently per key in this order:
@@ -31,7 +32,7 @@ Settings resolve independently per key in this order:
 1. CLI value for the current invocation.
 2. Project `.claude/check-loop.json` under `--cwd`.
 3. User `check-loop/config.json` under `$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude/check-loop/config.json`.
-4. Defaults: `model: null`, `effort: null`, `maxRounds: 6`, `implementerModel: null`.
+4. Defaults: `model: null`, `effort: null`, `maxRounds: 6`, `implementerModel: null`, `geminiModel: null`.
 
 A higher-precedence `null` model or effort intentionally clears a lower-precedence value and selects the Codex default.
 
@@ -46,14 +47,14 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" config --cwd "TARGET_CWD"
 The command prints exactly one resolved JSON object:
 
 ```json
-{"model":null,"effort":null,"maxRounds":6,"implementerModel":null}
+{"model":null,"effort":null,"maxRounds":6,"implementerModel":null,"geminiModel":null}
 ```
 
-Explain null `model` or `effort` as `Codex default` and null `implementerModel` as `session model`, not as a particular model or effort. This command reads configuration; it does not prove that a model is available.
+Explain null `model` or `effort` as `Codex default` and null `implementerModel` as `session model`, and null `geminiModel` as `off`, not as a particular model or effort. This command reads configuration; it does not prove that a model is available.
 
 If no setters were supplied, show the effective values and let the user choose:
 
-- which of model, effort, maximum review rounds, or implementer model to change;
+- which of model, effort, maximum review rounds, implementer model, or Gemini reviewer to change;
 - user scope or project scope;
 - the new value for each chosen key.
 
@@ -78,13 +79,13 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" config \
   --max-rounds 8
 ```
 
-Never add an omitted model, effort, round-limit, or implementer-model flag. The command persists only the specified keys and prints the newly resolved JSON object.
+Never add an omitted model, effort, round-limit, implementer-model, or gemini-model flag. The command persists only the specified keys and prints the newly resolved JSON object.
 
 Inspect once more with the no-setter command, then report:
 
 - scope written (`user` or `project`);
 - keys changed and their requested values;
-- effective `{model, effort, maxRounds, implementerModel}` after precedence;
+- effective `{model, effort, maxRounds, implementerModel, geminiModel}` after precedence;
 - that model availability is checked only when a review starts.
 
 Do not claim that `setup` or configuration inspection tested model access. Do not start a review, alter unrelated settings, or create a durable loop state from this skill.

@@ -8,7 +8,7 @@ argument-hint: "[--quick] [research-question]"
 
 ## Overview
 
-The orchestrator performs the requested research, writes the report, and owns every conclusion. The configured Codex reviewer peer-reviews the completed draft in one persistent read-only thread. `codex-invoke.mjs round` runs the loop mechanics (prompts, secret redaction, diffs, finding IDs, ledger, repeat suppression, stall detection, round limit, resumable state). The orchestrator checks sources, decides, and revises.
+The orchestrator performs the requested research, writes the report, and owns every conclusion. The configured Codex reviewer, and Gemini when enabled, peer-review the completed draft in persistent read-only threads. `codex-invoke.mjs round` runs the loop mechanics (prompts, secret redaction, diffs, finding IDs, ledger, repeat suppression, stall detection, round limit, resumable state). The orchestrator checks sources, decides, and revises.
 
 **Core principle:** No evidence, no blocking finding. Model agreement is not research evidence.
 
@@ -100,9 +100,13 @@ The command prints one JSON object with `status`, `next`, `summary`, `blockers`,
 | `stalled` | Ask the user: *Keep fixing*, *Waive these risks*, or *Stop here*. Ask the same when a verified blocker cannot be corrected; *Stop here* ends as `BLOCKED — NOT APPROVED`. |
 | `cap` | Ask the user: *Run one closeout round* (`--closeout`), *Accept as is*, or *Stop here*. |
 | `done` | Finish. |
-| `retry` | Nothing was recorded. Rerun the identical command once; stop with the error if it fails again. |
+| `retry` | Nothing was recorded. Rerun the identical command once; stop with the error if it fails again. If Gemini is the one that keeps failing (`failedReviewers`), offer *Continue without Gemini* (add `--drop-gemini`) or *Stop here*. Never add that flag without the user's choice. |
 
 A failed, timed-out, empty, or malformed reviewer turn is an incomplete review, never "no findings."
+
+## Two reviewers
+
+When a Gemini model is configured, `round` asks Codex and Gemini in parallel and returns only when both finish. One failed reviewer makes the whole round incomplete; a retry reruns only the failed one if the repository is unchanged, and both otherwise. `raisedBy` names who reported each finding. Two reviewers raising the same concern is not evidence: check the source either way. They may also describe one defect as two findings; decide each, and make one fix. Gemini's model is reported as requested because `agy` does not confirm it.
 
 ## Phase 3: The orchestrator adjudicates and revises
 

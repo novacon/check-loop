@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * CLI wrapper around the Codex App Server transport.
+ * CLI wrapper around the Codex App Server transport, with Gemini (through the
+ * Antigravity CLI) as an optional second reviewer in `round` and `step`.
  *
  * Reviewer settings are resolved per key from command options, project
  * configuration, user configuration, and finally Codex/default plugin values.
@@ -18,6 +19,7 @@ import {
   runAppServerReview,
   runAppServerTurn,
 } from "./lib/codex.mjs";
+import { getGeminiAvailability, runGeminiTurn } from "./lib/gemini.mjs";
 import { resolveReviewTarget } from "./lib/git.mjs";
 import { resolveReviewConfig, updateReviewConfig } from "./lib/review-config.mjs";
 import { loadRun, renderReport, runReviewRound } from "./lib/review-loop.mjs";
@@ -57,6 +59,9 @@ function reviewOverrides(options, includeMaxRounds = false) {
   }
   if (includeMaxRounds && hasOwn(options, "max-rounds")) {
     overrides.maxRounds = parseMaxRounds(options["max-rounds"]);
+  }
+  if (hasOwn(options, "gemini-model")) {
+    overrides.geminiModel = options["gemini-model"] === "default" ? null : options["gemini-model"];
   }
   return overrides;
 }
@@ -131,6 +136,19 @@ function reviewTransport(root, timeoutMs) {
   };
 }
 
+/** The Gemini counterpart. The review loop calls it only when Gemini is part of the run. */
+function geminiTransport(root, timeoutMs) {
+  return (prompt, turn) => runGeminiTurn(root, {
+    resumeThreadId: turn.threadId,
+    prompt,
+    model: turn.model,
+    outputSchema: turn.outputSchema,
+    kind: turn.kind,
+    timeoutMs,
+    onProgress: (message) => process.stderr.write(`[gemini] ${message}\n`),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // turn -- start or continue a Codex conversation
 // ---------------------------------------------------------------------------
@@ -173,14 +191,14 @@ async function handleRound(argv) {
   const options = parseArgs(argv, {
     valueOptions: [
       "kind", "artifact", "request-file", "adjudication-file", "cwd",
-      "model", "effort", "max-rounds", "timeout-minutes",
+      "model", "effort", "max-rounds", "gemini-model", "timeout-minutes",
     ],
-    booleanOptions: ["new", "closeout"],
+    booleanOptions: ["new", "closeout", "drop-gemini"],
   }, "round");
 
   if (!options.artifact) {
     throw new Error(
-      "Usage: node codex-invoke.mjs round --artifact <path> [--kind plan|research] [--request-file <path>] [--adjudication-file <path>] [--new] [--closeout] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--timeout-minutes <n>] [--cwd <path>]"
+      "Usage: node codex-invoke.mjs round --artifact <path> [--kind plan|research] [--request-file <path>] [--adjudication-file <path>] [--new] [--closeout] [--drop-gemini] [--gemini-model <id|default>] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--timeout-minutes <n>] [--cwd <path>]"
     );
   }
 
@@ -202,7 +220,9 @@ async function handleRound(argv) {
     requestText: options["request-file"] ? fs.readFileSync(path.resolve(cwd, options["request-file"]), "utf8") : undefined,
     adjudication: options["adjudication-file"] ? readJsonFile(options["adjudication-file"], "adjudication file") : null,
     settings: existing ? undefined : resolveReviewConfig(cwd, overrides),
+    dropGemini: options["drop-gemini"] === true,
     transport: reviewTransport(workspaceRoot, timeoutMs),
+    geminiTransport: geminiTransport(workspaceRoot, timeoutMs),
   }));
 }
 
@@ -213,16 +233,19 @@ async function handleRound(argv) {
 async function handleStep(argv) {
   const options = parseArgs(argv, {
     valueOptions: ["plan", "step", "contract-file", "validation-file", "adjudication-file", "cwd", "timeout-minutes"],
-    booleanOptions: ["begin", "new", "new-step"],
+    booleanOptions: ["begin", "new", "new-step", "drop-gemini"],
   }, "step");
   if (!options.plan || !options.step) {
     throw new Error(
-      "Usage: node codex-invoke.mjs step --plan <path> --step <N|final> (--begin | [--contract-file <path>] [--validation-file <path>] [--adjudication-file <path>] [--new-step]) [--new] [--timeout-minutes <n>] [--cwd <path>]"
+      "Usage: node codex-invoke.mjs step --plan <path> --step <N|final> (--begin | [--contract-file <path>] [--validation-file <path>] [--adjudication-file <path>] [--drop-gemini] [--new-step]) [--new] [--timeout-minutes <n>] [--cwd <path>]"
     );
   }
   const cwd = resolveCwd(options);
   const root = resolveWorkspaceRoot(cwd);
   if (options.begin) {
+    if (options["drop-gemini"]) {
+      throw new Error("Invalid step options: --drop-gemini applies to a review, not to --begin.");
+    }
     const payload = beginStep({ cwd, root, plan: options.plan, step: options.step, newExecution: options.new === true, settings: resolveReviewConfig(cwd) });
     process.stdout.write(`${JSON.stringify(payload)}\n`);
     return;
@@ -241,7 +264,9 @@ async function handleStep(argv) {
     newExecution: options.new === true,
     newStep: options["new-step"] === true,
     settings: resolveReviewConfig(cwd),
+    dropGemini: options["drop-gemini"] === true,
     transport: reviewTransport(root, timeoutMs),
+    geminiTransport: geminiTransport(root, timeoutMs),
   }));
 }
 
@@ -298,7 +323,7 @@ async function handleReview(argv) {
 
 function handleSetup(argv) {
   const options = parseArgs(argv, {
-    valueOptions: ["cwd", "model", "effort", "max-rounds"],
+    valueOptions: ["cwd", "model", "effort", "max-rounds", "gemini-model"],
   }, "setup");
 
   const cwd = resolveCwd(options);
@@ -306,17 +331,22 @@ function handleSetup(argv) {
   const codexStatus = getCodexAvailability(cwd);
   const authStatus = codexStatus.available ? getCodexLoginStatus(cwd) : { loggedIn: false, detail: codexStatus.detail };
 
+  const gemini = config.geminiModel ? getGeminiAvailability({ model: config.geminiModel }) : null;
+
   const lines = [
     "# Codex Setup (check-loop)",
     "",
     `Model: ${displaySetting(config.model)}`,
     `Reasoning effort: ${displaySetting(config.effort)}`,
     `Maximum review rounds: ${config.maxRounds}`,
+    `Gemini reviewer: ${config.geminiModel ?? "off"}`,
     "Model availability is checked when a review starts; setup checks installation and authentication only.",
     "",
     "Checks:",
     `- codex CLI: ${codexStatus.available ? "installed" : "NOT FOUND"} -- ${codexStatus.detail}`,
     `- auth: ${authStatus.loggedIn ? "authenticated" : "NOT AUTHENTICATED"} -- ${authStatus.detail}`,
+    ...(gemini ? [`- agy CLI: ${gemini.available ? "installed" : "NOT FOUND"} -- ${gemini.detail}`] : []),
+    ...(gemini?.available ? [`- Gemini model ${config.geminiModel}: ${gemini.modelListed ? "listed" : "NOT LISTED"} by \`agy models\``] : []),
     "",
   ];
 
@@ -329,6 +359,12 @@ function handleSetup(argv) {
     nextSteps.push("If browser login is blocked, try `!codex login --device-auth` or `!codex login --with-api-key`.");
   }
 
+  if (gemini && !gemini.available) {
+    nextSteps.push("Install the Antigravity CLI (`agy`) and sign in with `!agy login`, or turn Gemini off with `config --gemini-model default`.");
+  } else if (gemini && !gemini.modelListed) {
+    nextSteps.push("Sign in with `!agy login` if needed, then choose a model from `agy models`.");
+  }
+
   if (nextSteps.length > 0) {
     lines.push("Next steps:");
     for (const step of nextSteps) {
@@ -339,14 +375,14 @@ function handleSetup(argv) {
   }
 
   process.stdout.write(`${lines.join("\n").trimEnd()}\n`);
-  if (!codexStatus.available || !authStatus.loggedIn) {
+  if (nextSteps.length > 0) {
     process.exitCode = 1;
   }
 }
 
 function handleConfig(argv) {
   const options = parseArgs(argv, {
-    valueOptions: ["cwd", "model", "effort", "max-rounds", "implementer-model"],
+    valueOptions: ["cwd", "model", "effort", "max-rounds", "implementer-model", "gemini-model"],
     booleanOptions: ["project"],
   }, "config");
 
@@ -372,17 +408,18 @@ async function main() {
   if (!subcommand || subcommand === "help" || subcommand === "--help") {
     process.stdout.write([
       "Usage:",
-      "  node codex-invoke.mjs config [--cwd <path>] [--project] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--implementer-model <id|default>]",
-      "  node codex-invoke.mjs round --artifact <path> [--kind plan|research] [--request-file <path>] [--adjudication-file <path>] [--new] [--closeout] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--timeout-minutes <n>] [--cwd <path>]",
+      "  node codex-invoke.mjs config [--cwd <path>] [--project] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--implementer-model <id|default>] [--gemini-model <id|default>]",
+      "  node codex-invoke.mjs round --artifact <path> [--kind plan|research] [--request-file <path>] [--adjudication-file <path>] [--new] [--closeout] [--drop-gemini] [--gemini-model <id|default>] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>] [--timeout-minutes <n>] [--cwd <path>]",
       "  node codex-invoke.mjs step --plan <path> --step <N> --begin [--new] [--cwd <path>]",
-      "  node codex-invoke.mjs step --plan <path> --step <N|final> [--contract-file <path>] [--validation-file <path>] [--adjudication-file <path>] [--new-step] [--timeout-minutes <n>] [--cwd <path>]",
+      "  node codex-invoke.mjs step --plan <path> --step <N|final> [--contract-file <path>] [--validation-file <path>] [--adjudication-file <path>] [--drop-gemini] [--new-step] [--timeout-minutes <n>] [--cwd <path>]",
       "  node codex-invoke.mjs report (--artifact <path> | --plan <path> --step <N|final>) [--cwd <path>]",
       "  node codex-invoke.mjs turn (--prompt <text> | --prompt-file <path|->) [--thread-id <id>] [--cwd <path>] [--model <id|default>] [--effort <level|default>] [--timeout-minutes <n>]",
       "  node codex-invoke.mjs review [--scope <auto|working-tree|branch>] [--base <ref>] [--cwd <path>] [--model <id|default>] [--effort <level|default>] [--timeout-minutes <n>]",
-      "  node codex-invoke.mjs setup [--cwd <path>] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>]",
+      "  node codex-invoke.mjs setup [--cwd <path>] [--gemini-model <id|default>] [--model <id|default>] [--effort <level|default>] [--max-rounds <1..40>]",
       "",
       "Reviewer model and effort default to the effective Codex settings. Reviewer turns time out after 20 minutes by default.",
       "Implementer model defaults to the session model (null); it is only read by the execute skill.",
+      "Gemini is an optional second reviewer for round and step. It is off (null) unless a Gemini model is set.",
       "",
     ].join("\n"));
     return;

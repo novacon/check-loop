@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { executionKey } from "../plugins/check-loop/scripts/lib/step.mjs";
+import { resolveRunFile } from "../plugins/check-loop/scripts/lib/review-loop.mjs";
 import { beginStep, loadExecution, protectedChanges, runStepRound, snapshotTree, treeDiff } from "../plugins/check-loop/scripts/lib/step.mjs";
 
 function finding(overrides = {}) {
@@ -106,7 +108,7 @@ test("a step reviews the delta from its base, re-reviews only the fix, and chain
   assert.doesNotMatch(prompts[1].prompt, /Approved plan/);
 
   const execution = loadExecution(join(root, "plan.md"), env);
-  assert.equal(execution.reviewer.threadId, "thread-exec");
+  assert.equal(execution.reviewers.codex.threadId, "thread-exec");
   assert.equal(execution.steps["1"].outcome, "CONVERGED");
 
   // Step 2 starts from step 1's approved tree, so step 1's change is not re-sent.
@@ -155,4 +157,79 @@ test("a changed plan cannot silently continue an execution", async (t) => {
   writeFileSync(join(root, "plan.md"), "# Different plan\n");
   assert.throws(() => begin(2), /plan changed/);
   assert.equal(readFileSync(join(root, "plan.md"), "utf8"), "# Different plan\n");
+});
+
+function withGemini(r) {
+  const calls = [];
+  const settings = { model: null, effort: null, maxRounds: 6, implementerModel: null, geminiModel: "neon" };
+  const geminiTransport = async (prompt, turn) => {
+    calls.push(turn);
+    return { status: 0, error: null, threadId: turn.threadId ?? "gemini-exec", model: null, effort: null, response: review({ verdict: "approve" }) };
+  };
+  return {
+    calls,
+    settings,
+    begin: (step, extra = {}) => beginStep({ cwd: r.root, root: r.root, plan: "plan.md", env: r.env, settings, step, ...extra }),
+    step: (extra) => {
+      r.responses.push(review({ verdict: "approve" }));
+      return r.step({ geminiTransport, settings, ...extra });
+    },
+  };
+}
+
+test("each reviewer keeps one thread across steps, on the model the execution started with", async (t) => {
+  const r = repo(t);
+  const g = withGemini(r);
+  g.begin(1);
+  writeFileSync(join(r.root, "src.js"), "a\n");
+  await g.step({ step: 1, contractText: "c" });
+  const changed = { ...g.settings, geminiModel: "other" };
+  g.begin(2, { settings: changed });
+  writeFileSync(join(r.root, "src.js"), "b\n");
+  const second = await g.step({ step: 2, contractText: "c", settings: changed });
+  assert.equal(second.outcome, "CONVERGED");
+  assert.deepEqual(g.calls.map((call) => [call.threadId, call.model, call.kind]), [[null, "neon", "step"], ["gemini-exec", "neon", "step"]]);
+  assert.equal(r.prompts[1].turn.threadId, "thread-exec");
+});
+
+test("dropping Gemini lasts for the rest of the execution", async (t) => {
+  const r = repo(t);
+  const g = withGemini(r);
+  g.begin(1);
+  writeFileSync(join(r.root, "src.js"), "a\n");
+  assert.equal((await g.step({ step: 1, contractText: "c", dropGemini: true })).outcome, "CONVERGED — GEMINI DROPPED");
+  g.begin(2);
+  writeFileSync(join(r.root, "src.js"), "b\n");
+  assert.equal((await g.step({ step: 2, contractText: "c" })).outcome, "CONVERGED — GEMINI DROPPED");
+  assert.equal(g.calls.length, 0);
+});
+
+test("an execution saved by an older version continues with Codex only", async (t) => {
+  const r = repo(t);
+  const g = withGemini(r);
+  r.begin(1);
+  const file = resolveRunFile(executionKey(join(r.root, "plan.md")), r.env);
+  const old = JSON.parse(readFileSync(file, "utf8"));
+  old.reviewer = { threadId: "old-thread", model: "reviewer-x", effort: "high" };
+  delete old.reviewers;
+  delete old.settings.geminiModel;
+  writeFileSync(file, JSON.stringify(old));
+  writeFileSync(join(r.root, "src.js"), "a\n");
+  assert.equal((await g.step({ step: 1, contractText: "c" })).outcome, "CONVERGED");
+  assert.equal(g.calls.length, 0);
+  assert.equal(r.prompts[0].turn.threadId, "old-thread");
+  await assert.rejects(g.step({ step: 1, contractText: "c", dropGemini: true, newStep: true }), /not part of/);
+});
+
+test("a dropped Gemini stays dropped when a restarted step then fails", async (t) => {
+  const r = repo(t);
+  const g = withGemini(r);
+  g.begin(1);
+  writeFileSync(join(r.root, "src.js"), "a\n");
+  await g.step({ step: 1, contractText: "c" });
+  const failing = async () => ({ status: 1, error: "disconnected" });
+  assert.equal((await g.step({ step: 1, contractText: "c", newStep: true, dropGemini: true, transport: failing })).status, 1);
+  r.responses.length = 0;
+  assert.equal((await g.step({ step: 1, contractText: "c", newStep: true })).outcome, "CONVERGED — GEMINI DROPPED");
+  assert.equal(g.calls.length, 1);
 });

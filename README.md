@@ -8,11 +8,11 @@
 
 check-loop is a plugin for Claude Code and pi that asks Codex to review a plan before you build it, check a research draft, or review code as you work through an approved plan.
 
-The model your session runs on is the orchestrator. It runs the workflow and checks the review findings. A fresh subagent implements each step on the same model unless you set an implementer model. Codex reviews the work with the model and reasoning effort you choose, or with your Codex defaults.
+The model your session runs on is the orchestrator. It runs the workflow and checks the review findings. A fresh subagent implements each step on the same model unless you set an implementer model. Codex reviews the work with the model and reasoning effort you choose, or with your Codex defaults. You can add Gemini as a second, independent reviewer.
 
 A review finding needs evidence before it can block progress. The orchestrator opens the cited source instead of accepting a concern because another model raised it.
 
-Current version: 5.3.0. The first release shipped in March 2026, ten days before OpenAI's own Codex plugin for Claude Code and before the other cross-model review loops credited in the changelog.
+Current version: 5.4.0. The first release shipped in March 2026, ten days before OpenAI's own Codex plugin for Claude Code and before the other cross-model review loops credited in the changelog.
 
 ## Install
 
@@ -72,6 +72,20 @@ You see one line per round. The loop stops when no verified blocking concern rem
 
 An interrupted review resumes where it stopped the next time you run the command on the same plan.
 
+### Add Gemini as a second reviewer
+
+Install the [Antigravity CLI](https://antigravity.google/docs/cli/headless) (`agy`), sign in, and choose a model listed by `agy models`:
+
+```text
+/check-loop:settings Turn on Gemini with gemini-4-neon-high for my user settings.
+```
+
+Codex and Gemini then review plans, research, and execution steps in parallel without seeing each other's findings. Your session model checks the evidence for every finding and decides. Each reviewer confirms the fixes for the findings it raised. Two reviewers agreeing does not count as evidence.
+
+If one reviewer fails, the round is incomplete, and a retry reruns only that reviewer. If your repository changed in between, or you aren't in a Git repository, the retry runs both. If Gemini stays unavailable, you can choose to continue without it, and the result says `GEMINI DROPPED`.
+
+Gemini is off by default. Turning it on sends review content to Google, and uses your Antigravity quota.
+
 ### Research a question
 
 ```text
@@ -113,6 +127,7 @@ You can change the Codex model, reasoning effort, plan and research round limit,
 | Model | Your Codex configuration | An exact model ID your account supports, or `default` |
 | Reasoning effort | Your Codex configuration | An effort the selected model supports, or `default` |
 | Maximum review rounds | 6 | An integer from 1 to 40 |
+| Gemini model | Off | A model ID listed by `agy models`, or `default` to turn it off |
 | Implementer model | Your session model | A model name your host accepts for subagents, such as `opus` or `sonnet` in Claude Code or `provider/id` in pi, or `default` |
 
 Ask for user-wide settings or project-only settings. Model, effort, and round limit apply to Codex. The implementer model applies only to the subagents that `execute` starts. The round limit applies to plans and research and does not change execution's three-fix limit.
@@ -164,6 +179,8 @@ After the first round, a new finding can block only if the revision introduced i
 
 The reviewer runs in a read-only sandbox on your repository. The scripts redact credential-shaped values from every payload they send and from saved run state. Step reviews omit diffs of files matching `*.env*`, `*.secret*`, `*credentials*`, or `**/secrets/**`, and report which paths they withheld. The reviewer can still open any file on disk, so keep secrets out of the checkout or in ignored paths.
 
+Gemini has no read-only mode in `agy`, so each turn passes deny rules that block file writes, shell commands, and MCP tools. Web reads are allowed only for research. Protected files in the workspace and common credential folders in your home directory are blocked by exact path, and the list is rebuilt before every turn. That list skips `.git` and `node_modules`, and does not cover unusual letter case such as `.eNv` on filesystems that ignore case. `agy` cannot confine reads to one folder, so other files on disk remain readable. `agy` also cuts off long prompts without an error, so the plugin refuses to send Gemini more than 180,000 bytes.
+
 Reviewer turns time out after 20 minutes by default. The scripts retry a failed, empty, malformed, or timed-out response once and then stop the workflow. Such a response never counts as approval.
 
 ## Check your setup
@@ -174,7 +191,7 @@ From the repository root:
 node plugins/check-loop/scripts/codex-invoke.mjs setup
 ```
 
-`Status: ready` means the Codex CLI is installed and authenticated. It does not confirm access to a particular model. The first review checks the effective model and effort. Unsupported choices and explicit setting mismatches fail instead of silently selecting a different reviewer.
+`Status: ready` means the Codex CLI is installed and authenticated. When Gemini is on, it also means `agy` is installed and lists the chosen model. It does not confirm access to a particular model. The first review checks the effective model and effort. Unsupported choices and explicit setting mismatches fail instead of silently selecting a different reviewer.
 
 ## Local development
 
@@ -224,6 +241,11 @@ claude plugin validate ./.claude-plugin/marketplace.json
 ```
 
 The tests cover settings precedence, invalid configuration, reviewer setting mismatches, failed or empty responses, and the review loop's rules: diff-only later rounds, closure gating, repeat suppression, one-time disputes, stall detection, the round limit and closeout, retries, and secret redaction. The step tests cover tree snapshots that skip ignored and protected files, step-scoped diffs, base chaining across steps, the three-fix cap, and a plan that changes mid-execution. None of them need model access. For a live check, use an authenticated Codex CLI and a disposable repository.
+
+## Changes in 5.4.0
+
+- **Gemini as an optional second reviewer** for plans, research, and execution, set with `--gemini-model`. The side-by-side approach follows [claude-prism](https://github.com/tznthou/claude-prism), and waiting for every reviewer before editing and the per-reviewer results table follow the `council` skill in [tstack](https://github.com/t3dotgg/tstack).
+- Findings show who raised them. Reviews already in progress continue with Codex only.
 
 ## Changes in 5.3.0
 

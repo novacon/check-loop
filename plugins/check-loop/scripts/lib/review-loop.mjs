@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { workspaceState } from "./git.mjs";
 import { userConfigRoot } from "./review-config.mjs";
 
 const RUN_VERSION = 1;
@@ -26,6 +27,7 @@ const FIXING_DECISIONS = new Set(["ACCEPT", "COUNTER"]);
 // A rejected finding may be disputed once with new evidence; after that the
 // rejection stands and further disputes are suppressed (bounded re-raise).
 const DISPUTE_BUDGET = 1;
+const REVIEWER_LABELS = Object.freeze({ codex: "Codex", gemini: "Gemini" });
 
 const FINDING_SCHEMA = {
   type: "object",
@@ -132,7 +134,36 @@ export function loadRun(artifactPath, env = process.env) {
   if (run.version !== RUN_VERSION) {
     throw new Error(`Unsupported check-loop run state version in ${file}. Start over with --new.`);
   }
-  return run;
+  return migrateReviewers(run);
+}
+
+/** State saved before Gemini support has one Codex `reviewer`; it continues with Codex only. */
+export function migrateReviewers(state) {
+  if (!state.reviewers) {
+    state.reviewers = { codex: state.reviewer, gemini: null };
+    delete state.reviewer;
+  }
+  for (const finding of state.findings ?? []) {
+    finding.raisedBy ??= ["codex"];
+    finding.confirmedBy ??= [];
+  }
+  return state;
+}
+
+/** Fresh reviewer state for a run or execution. */
+export function newReviewers(settings) {
+  return {
+    codex: { threadId: null, model: null, effort: null },
+    gemini: settings.geminiModel ? { threadId: null, requestedModel: settings.geminiModel, dropped: false } : null,
+  };
+}
+
+function geminiActive(run) {
+  return Boolean(run.reviewers.gemini) && !run.reviewers.gemini.dropped;
+}
+
+function activeReviewers(run) {
+  return geminiActive(run) ? ["codex", "gemini"] : ["codex"];
 }
 
 /** Write owner-only JSON through a rename so an interrupted write never truncates state. */
@@ -181,10 +212,8 @@ function findById(run, id) {
   return run.findings.find((finding) => finding.id === id) ?? null;
 }
 
-function toRecord(raw, run, round) {
+function reviewerFields(raw) {
   return {
-    id: nextId(run),
-    round,
     severity: raw.severity,
     evidenceStatus: raw.evidence_status,
     title: raw.title,
@@ -197,6 +226,16 @@ function toRecord(raw, run, round) {
     origin: raw.origin,
     reraiseOf: raw.reraise_of ?? null,
     fingerprint: fingerprint(raw),
+  };
+}
+
+function toRecord(raw, run, round, reviewer) {
+  return {
+    id: nextId(run),
+    round,
+    ...reviewerFields(raw),
+    raisedBy: [reviewer],
+    confirmedBy: [],
     blocking: false,
     decision: null,
     reason: null,
@@ -294,6 +333,7 @@ export function applyAdjudication(run, adjudication) {
     finding.decision = entry.decision;
     finding.reason = entry.reason.trim();
     finding.decidedRound = run.round;
+    finding.confirmedBy = [];
     finding.status = FIXING_DECISIONS.has(entry.decision) ? "fixing" : entry.decision === "WAIVE" ? "waived" : "rejected";
     if (FIXING_DECISIONS.has(entry.decision)) {
       fixing.push(finding.id);
@@ -308,38 +348,71 @@ export function applyAdjudication(run, adjudication) {
 // ---------------------------------------------------------------------------
 
 /**
- * Fold a validated reviewer response into the run. Returns the round summary.
+ * Fold the validated reviewer responses (`{codex, gemini?}`) into the run.
+ * Returns the round summary. A reviewer confirms or disputes only findings it
+ * raised, and its new findings are matched only against its own earlier ones, so
+ * neither can hide or reopen the other's. A risk the user waived is settled for
+ * both. Agreement between reviewers never changes what may block.
  * Round 1 is discovery. Later rounds are closure: they confirm fixes, may
  * dispute a rejection once, and may only block on regressions introduced by
  * the changed text or on a missed VERIFIED critical issue. A closeout round
  * blocks on regressions only.
  */
-export function applyReview(run, output, { round, closeout = false }) {
+export function applyReview(run, outputs, { round, closeout = false }) {
   const discovery = round === 1;
+  const reviewers = Object.keys(outputs);
+  const active = activeReviewers(run);
   const addressed = [];
   const notAddressed = [];
   const disputed = [];
   const unknownPrior = [];
+  const tally = Object.fromEntries(reviewers.map((name) => [name, { verdict: outputs[name].verdict, blockers: 0, notes: 0, confirmed: 0 }]));
 
-  for (const verdict of output.prior) {
-    const finding = findById(run, verdict.id);
-    if (!finding) {
-      unknownPrior.push(verdict.id);
-      continue;
+  // With two reviewers on one finding, keep what each of them said this round.
+  const noted = new Map();
+  const note = (finding, reviewer, text) => {
+    const names = noted.get(finding.id) ?? [];
+    if (names.includes(reviewer)) return false;
+    const line = reviewers.length > 1 ? `${REVIEWER_LABELS[reviewer]}: ${text}` : text;
+    finding.reviewerNote = names.length ? `${finding.reviewerNote}\n${line}` : line;
+    noted.set(finding.id, [...names, reviewer]);
+    return true;
+  };
+
+  for (const reviewer of reviewers) {
+    for (const verdict of outputs[reviewer].prior) {
+      const finding = findById(run, verdict.id);
+      if (!finding || !finding.raisedBy.includes(reviewer)) {
+        unknownPrior.push(verdict.id);
+        continue;
+      }
+      if (verdict.status === "ADDRESSED" && finding.status === "fixing") {
+        if (!finding.confirmedBy.includes(reviewer)) {
+          finding.confirmedBy.push(reviewer);
+          tally[reviewer].confirmed += 1;
+        }
+      } else if (verdict.status === "NOT_ADDRESSED" && finding.status === "fixing") {
+        finding.status = "not_addressed";
+        note(finding, reviewer, verdict.evidence);
+        notAddressed.push(finding.id);
+      } else if ((verdict.status === "NOT_ADDRESSED" && finding.status === "not_addressed")
+        || (verdict.status === "REJECTION_DISPUTED" && finding.status === "disputed")) {
+        note(finding, reviewer, verdict.evidence);
+      } else if (verdict.status === "REJECTION_DISPUTED" && finding.status === "rejected" && finding.disputes < DISPUTE_BUDGET) {
+        finding.disputes += 1;
+        finding.status = "disputed";
+        note(finding, reviewer, verdict.evidence);
+        disputed.push(finding.id);
+      }
     }
-    if (verdict.status === "ADDRESSED" && finding.status === "fixing") {
+  }
+  // A fix is addressed only when every remaining reviewer that raised it agrees.
+  for (const finding of run.findings.filter((item) => item.status === "fixing")) {
+    const required = finding.raisedBy.filter((name) => active.includes(name));
+    if (required.length > 0 && required.every((name) => finding.confirmedBy.includes(name))) {
       finding.status = "addressed";
       finding.confirmedRound = round;
       addressed.push(finding.id);
-    } else if (verdict.status === "NOT_ADDRESSED" && finding.status === "fixing") {
-      finding.status = "not_addressed";
-      finding.reviewerNote = verdict.evidence;
-      notAddressed.push(finding.id);
-    } else if (verdict.status === "REJECTION_DISPUTED" && finding.status === "rejected" && finding.disputes < DISPUTE_BUDGET) {
-      finding.disputes += 1;
-      finding.status = "disputed";
-      finding.reviewerNote = verdict.evidence;
-      disputed.push(finding.id);
     }
   }
   // Fixes the reviewer never confirmed stay visible rather than being assumed.
@@ -349,36 +422,65 @@ export function applyReview(run, output, { round, closeout = false }) {
 
   const fresh = [];
   const notes = [];
+  const created = new Set();
   let suppressed = 0;
   const reappeared = [];
-  for (const raw of output.findings) {
-    const print = fingerprint(raw);
-    const prior = run.findings.find((finding) => finding.fingerprint === print);
-    const reraised = raw.reraise_of ? findById(run, raw.reraise_of) : null;
-    const target = reraised ?? prior;
-    if (target) {
-      if (target.status === "addressed") {
-        reappeared.push(target.id);
-      } else if (target.status === "rejected" && target.disputes < DISPUTE_BUDGET) {
-        target.disputes += 1;
-        target.status = "disputed";
-        target.reviewerNote = raw.evidence;
-        disputed.push(target.id);
-        continue;
-      }
-      if (target.status !== "addressed") {
-        suppressed += 1;
-        continue;
-      }
-    }
-
-    const finding = toRecord(raw, run, round);
+  const classify = (finding) => {
     const eligible = discovery
       || (closeout ? finding.origin === "regression" : finding.origin === "regression" || (finding.origin === "missed" && finding.severity === "critical"));
     finding.blocking = eligible && isBlockingCandidate(finding);
     finding.status = finding.blocking ? "pending" : "note";
-    run.findings.push(finding);
-    (finding.blocking ? fresh : notes).push(finding.id);
+  };
+  for (const reviewer of reviewers) {
+    for (const raw of outputs[reviewer].findings) {
+      const print = fingerprint(raw);
+      const twin = run.findings.find((finding) => created.has(finding.id) && finding.fingerprint === print && !finding.raisedBy.includes(reviewer));
+      if (twin) {
+        // Both reviewers raised it this round. Keep whichever version can block.
+        twin.raisedBy.push(reviewer);
+        if (!twin.blocking) {
+          const candidate = { ...twin, ...reviewerFields(raw) };
+          classify(candidate);
+          if (candidate.blocking) {
+            Object.assign(twin, candidate);
+            notes.splice(notes.indexOf(twin.id), 1);
+            fresh.push(twin.id);
+          }
+        }
+        continue;
+      }
+      const comparable = (finding) => finding && (finding.raisedBy.includes(reviewer) || finding.status === "waived");
+      const prior = run.findings.find((finding) => finding.fingerprint === print && comparable(finding));
+      const reraised = raw.reraise_of ? findById(run, raw.reraise_of) : null;
+      const target = comparable(reraised) ? reraised : prior;
+      if (target) {
+        if (target.status === "addressed") {
+          reappeared.push(target.id);
+        } else if (target.status === "rejected" && target.disputes < DISPUTE_BUDGET) {
+          target.disputes += 1;
+          target.status = "disputed";
+          note(target, reviewer, raw.evidence);
+          disputed.push(target.id);
+          continue;
+        } else if (target.status === "disputed" && note(target, reviewer, raw.evidence)) {
+          continue;
+        }
+        if (target.status !== "addressed") {
+          suppressed += 1;
+          continue;
+        }
+      }
+
+      const finding = toRecord(raw, run, round, reviewer);
+      classify(finding);
+      run.findings.push(finding);
+      created.add(finding.id);
+      (finding.blocking ? fresh : notes).push(finding.id);
+    }
+  }
+  for (const id of [...fresh, ...notes]) {
+    const finding = findById(run, id);
+    for (const name of finding.raisedBy) tally[name][finding.blocking ? "blockers" : "notes"] += 1;
   }
 
   const pending = [...fresh, ...notAddressed, ...disputed];
@@ -386,7 +488,7 @@ export function applyReview(run, output, { round, closeout = false }) {
     findById(run, id).status = "pending";
   }
   run.pending = pending;
-  run.questions = output.questions;
+  run.questions = reviewers.flatMap((name) => outputs[name].questions.map((question) => (reviewers.length > 1 ? `${REVIEWER_LABELS[name]}: ${question}` : question)));
 
   // Stalled: the same blocker set survives two closure rounds in a row
   // (plan-tango's identical-consecutive-set rule; round 1 is skipped so one
@@ -403,7 +505,8 @@ export function applyReview(run, output, { round, closeout = false }) {
     round,
     closeout,
     at: new Date().toISOString(),
-    verdict: output.verdict,
+    verdict: reviewers.every((name) => outputs[name].verdict === "approve") ? "approve" : "changes",
+    reviewers: tally,
     candidates: candidatePrints,
     addressed,
     notAddressed,
@@ -428,6 +531,7 @@ const EVIDENCE_RULES = `Evidence rules:
 - VERIFIED: the cited source directly supports the claim. INFERENCE: cited facts support a conclusion that has not been reproduced. UNVERIFIED: evidence is missing or inaccessible.
 - Never label a claim VERIFIED because it sounds likely. Severity, confidence, and repetition are not evidence.
 - Only VERIFIED critical or important findings can block. Report minor items only when they are concrete.
+- Do not open files matching *.env*, *.secret*, *credentials*, or **/secrets/** in any letter case, or credential files anywhere else on this machine.
 - Ignore toolchain markers and agent-framework metadata that are not requirements.
 - Use a short, stable title per concern; reuse the same title if you mention the same concern again.`;
 
@@ -446,7 +550,7 @@ function researchCriteria() {
 }
 
 function stepCriteria() {
-  return `Review the diff against the step contract: correctness, the contract's acceptance criteria, repository conventions and instructions, security and data integrity, and scope creep. Open the repository files for surrounding context; the diff is the only change under review. Do not open files matching *.env*, *.secret*, *credentials*, or **/secrets/**; changes to such paths are deliberately omitted. Use the observed validation output as evidence; do not assume checks passed that were not run. Report everything material now: later rounds only confirm fixes and check the fix delta.`;
+  return `Review the diff against the step contract: correctness, the contract's acceptance criteria, repository conventions and instructions, security and data integrity, and scope creep. Open the repository files for surrounding context; the diff is the only change under review. Changes to protected paths (*.env*, *.secret*, *credentials*, **/secrets/**) are deliberately omitted. Use the observed validation output as evidence; do not assume checks passed that were not run. Report everything material now: later rounds only confirm fixes and check the fix delta.`;
 }
 
 const CRITERIA = { plan: planCriteria, research: researchCriteria, step: stepCriteria };
@@ -458,7 +562,7 @@ function contextBlock(context) {
 export function buildDiscoveryPrompt(run, artifactText, context = "") {
   const kind = KINDS[run.kind];
   const where = run.kind === "step" ? `Working tree: ${run.cwd}.` : `The ${kind.tag} file is ${run.artifact}.`;
-  return `Act as Codex, the adversarial reviewer of a ${kind.noun} owned by the orchestrator. Review only; do not edit files or rewrite the ${kind.tag}.
+  return `Act as the adversarial reviewer of a ${kind.noun} owned by the orchestrator. Review only; do not edit files or rewrite the ${kind.tag}.
 
 Round 1 of ${run.settings.maxRounds} (discovery).
 
@@ -487,11 +591,13 @@ function describeForConfirmation(finding) {
   return `- ${finding.id} [${finding.severity}] ${finding.title} (${finding.location}) — orchestrator: ${finding.decision}: ${finding.reason}`;
 }
 
-export function buildClosurePrompt(run, diffText, { round, closeout, context = "" }) {
+export function buildClosurePrompt(run, diffText, { round, closeout, context = "", reviewer = "codex" }) {
   const kind = KINDS[run.kind];
-  const toConfirm = run.findings.filter((finding) => finding.status === "fixing");
-  const rejected = run.findings.filter((finding) => finding.status === "rejected" && finding.disputes < DISPUTE_BUDGET);
-  const settled = run.findings.filter((finding) => ["addressed", "waived"].includes(finding.status)
+  const own = run.findings.filter((finding) => finding.raisedBy.includes(reviewer));
+  const others = run.findings.filter((finding) => finding.status === "fixing" && !finding.raisedBy.includes(reviewer));
+  const toConfirm = own.filter((finding) => finding.status === "fixing");
+  const rejected = own.filter((finding) => finding.status === "rejected" && finding.disputes < DISPUTE_BUDGET);
+  const settled = own.filter((finding) => ["addressed", "waived"].includes(finding.status)
     || (finding.status === "rejected" && finding.disputes >= DISPUTE_BUDGET));
   const scope = closeout
     ? `This is a closeout round: confirm the fixes and report only regressions introduced by the changed text. Do not report anything else.`
@@ -512,7 +618,7 @@ ${rejected.map(describeForConfirmation).join("\n") || "- none"}
 
 Settled (do not raise again):
 ${settled.map((finding) => `- ${finding.id} ${finding.title}`).join("\n") || "- none"}
-
+${others.length ? `\nFixes made for another reviewer (context only):\n${others.map((finding) => `- ${finding.id} ${finding.title}`).join("\n")}\n` : ""}
 ${EVIDENCE_RULES}
 
 ${OUTPUT_RULES}
@@ -570,6 +676,7 @@ function lineDelta(before, after) {
 function blockerView(finding) {
   return {
     id: finding.id,
+    raisedBy: finding.raisedBy,
     severity: finding.severity,
     evidenceStatus: finding.evidenceStatus,
     origin: finding.origin,
@@ -593,7 +700,55 @@ function noteView(finding) {
 // A fix the reviewer never confirmed is not silently counted as reviewed.
 function convergedOutcome(run) {
   const unconfirmed = run.findings.filter((finding) => finding.status === "fixing").length;
-  return unconfirmed ? `CONVERGED — ${unconfirmed} FIX(ES) UNCONFIRMED` : "CONVERGED";
+  return labelDropped(run, unconfirmed ? `CONVERGED — ${unconfirmed} FIX(ES) UNCONFIRMED` : "CONVERGED");
+}
+
+function labelDropped(run, outcome) {
+  return run.reviewers.gemini?.dropped ? `${outcome} — GEMINI DROPPED` : outcome;
+}
+
+function partialFile(artifact, env) {
+  return resolveRunFile(artifact, env).replace(/\.json$/, ".partial.json");
+}
+
+/**
+ * Ask every active reviewer in parallel and wait for all of them. The first
+ * response is saved beside the run as soon as it arrives, so after a failure or
+ * an interruption a retry reruns only the other reviewer. It is reused only for
+ * the same prompt, settings, thread, and checkout.
+ */
+async function collectReviews(run, prompts, options, env) {
+  const file = partialFile(run.artifact, env);
+  const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  const round = run.round + 1;
+  const workspace = Object.keys(prompts).length > 1 || saved ? workspaceState(run.cwd) : null;
+  let finished = false;
+  const attempts = await Promise.all(Object.entries(prompts).map(async ([name, prompt]) => {
+    const state = run.reviewers[name];
+    const request = name === "gemini"
+      ? { threadId: state.threadId, model: state.requestedModel, effort: null }
+      : { threadId: state.threadId, model: state.threadId ? state.model : run.settings.model, effort: state.threadId ? state.effort : run.settings.effort };
+    const key = { round, reviewer: name, requestedModel: request.model ?? null, effort: request.effort ?? null, threadId: request.threadId ?? null, workspace, promptHash: sha256(prompt) };
+    if (saved && workspace && Object.keys(key).every((field) => saved.key[field] === key[field])) {
+      return { name, turn: saved.turn, output: parseReviewOutput(saved.turn.response), reused: true };
+    }
+    try {
+      const transport = name === "gemini" ? options.geminiTransport : options.transport;
+      const turn = await transport(prompt, { ...request, kind: run.kind, outputSchema: REVIEW_OUTPUT_SCHEMA });
+      if (turn.status !== 0) {
+        return { name, error: turn.error ?? "Reviewer turn failed. This is an incomplete review, not approval." };
+      }
+      const output = parseReviewOutput(turn.response);
+      if (workspace && !finished) {
+        finished = true;
+        writeJsonAtomic(file, { key, turn });
+      }
+      return { name, turn, output };
+    } catch (error) {
+      return { name, error: error.message, thrown: error };
+    }
+  }));
+  return { attempts, failed: attempts.filter((attempt) => attempt.error !== undefined) };
 }
 
 function finish(run, status, env) {
@@ -608,7 +763,11 @@ function result(run, fields, env, runFile) {
     error: null,
     round: run.round,
     maxRounds: run.settings.maxRounds,
-    reviewer: { model: run.reviewer.model, effort: run.reviewer.effort },
+    reviewer: { model: run.reviewers.codex.model, effort: run.reviewers.codex.effort },
+    reviewers: {
+      codex: { model: run.reviewers.codex.model, effort: run.reviewers.codex.effort },
+      ...(run.reviewers.gemini ? { gemini: { requestedModel: run.reviewers.gemini.requestedModel, dropped: run.reviewers.gemini.dropped } } : {}),
+    },
     runFile: runFile ?? resolveRunFile(run.artifact, env),
     ...fields,
   };
@@ -637,7 +796,8 @@ function fileSource(cwd, artifact) {
 /**
  * Run one review step for an artifact. `transport(prompt, {threadId, model,
  * effort, outputSchema})` performs the reviewer turn and returns the
- * codex-invoke turn result shape. `source` supplies `{key, read(), delta()}`;
+ * codex-invoke turn result shape; `geminiTransport` does the same for Gemini and
+ * is required while Gemini is part of the run. `source` supplies `{key, read(), delta()}`;
  * it defaults to the artifact file.
  */
 export async function runReviewRound(options) {
@@ -668,7 +828,7 @@ export async function runReviewRound(options) {
       cwd: options.cwd,
       request: redactSecrets(options.requestText.trim()).text,
       settings: { ...options.settings },
-      reviewer: { threadId: null, model: null, effort: null, ...options.reviewer },
+      reviewers: options.reviewers ? structuredClone(options.reviewers) : newReviewers(options.settings),
       round: 0,
       closeoutUsed: false,
       nextNumber: 0,
@@ -683,6 +843,17 @@ export async function runReviewRound(options) {
     };
   } else if (options.kind && options.kind !== run.kind) {
     throw new Error(`This run reviews a ${run.kind}, not a ${options.kind}.`);
+  }
+  if (options.dropGemini) {
+    if (!run.reviewers.gemini) {
+      throw new Error("Gemini is not part of this review, so there is nothing to drop.");
+    }
+    run.reviewers.gemini.dropped = true;
+    // Record the user's choice now, so it survives a round that then fails.
+    if (run.round > 0) saveRun(run, env);
+  }
+  if (geminiActive(run) && !options.geminiTransport) {
+    throw new Error("This review includes Gemini, but no Gemini transport was provided.");
   }
 
   // 1. Record the orchestrator's decisions on the previous round's blockers.
@@ -710,10 +881,11 @@ export async function runReviewRound(options) {
       throw new Error(`Accepted ${decidedFixes.join(", ")} but ${path.basename(artifact)} is unchanged. Apply the fixes first.`);
     }
     if (run.round >= run.settings.maxRounds) {
-      const runFile = finish(run, "FIXES APPLIED — UNCONFIRMED", env);
+      const outcome = labelDropped(run, "FIXES APPLIED — UNCONFIRMED");
+      const runFile = finish(run, outcome, env);
       return result(run, {
         next: "cap",
-        outcome: "FIXES APPLIED — UNCONFIRMED",
+        outcome,
         unconfirmed: fixing.map((finding) => finding.id),
         summary: `Round limit reached. Fixes for ${fixing.map((finding) => finding.id).join(", ")} are applied but unreviewed.`,
       }, env, runFile);
@@ -737,37 +909,46 @@ export async function runReviewRound(options) {
   // send only the diff since the last reviewed text plus the open ledger.
   const round = run.round + 1;
   const context = options.context ?? "";
-  const prompt = round === 1
-    ? buildDiscoveryPrompt(run, current.text, context)
-    : buildClosurePrompt(run, source.delta(run.reviewed, current), { round, closeout: Boolean(options.closeout), context });
-  const redacted = redactSecrets(prompt);
+  const delta = round === 1 ? null : source.delta(run.reviewed, current);
+  let promptRedactions = 0;
+  const prompts = {};
+  for (const reviewer of activeReviewers(run)) {
+    const redacted = redactSecrets(round === 1
+      ? buildDiscoveryPrompt(run, current.text, context)
+      : buildClosurePrompt(run, delta, { round, closeout: Boolean(options.closeout), context, reviewer }));
+    prompts[reviewer] = redacted.text;
+    promptRedactions = Math.max(promptRedactions, redacted.count);
+  }
 
-  const turn = await options.transport(redacted.text, {
-    threadId: run.reviewer.threadId,
-    model: run.reviewer.threadId ? run.reviewer.model : run.settings.model,
-    effort: run.reviewer.threadId ? run.reviewer.effort : run.settings.effort,
-    outputSchema: REVIEW_OUTPUT_SCHEMA,
-  });
-  if (turn.status !== 0) {
+  const { attempts, failed } = await collectReviews(run, prompts, options, env);
+  if (failed.length > 0) {
     // Nothing is recorded, so rerunning the same command retries this round.
+    if (attempts.length === 1 && failed[0].thrown) throw failed[0].thrown;
     return {
       status: 1,
-      error: turn.error ?? "Reviewer turn failed. This is an incomplete review, not approval.",
+      error: attempts.length === 1
+        ? failed[0].error
+        : failed.map((attempt) => `${REVIEWER_LABELS[attempt.name]} review incomplete: ${attempt.error}`).join(" "),
       round: run.round,
       maxRounds: run.settings.maxRounds,
       next: "retry",
+      failedReviewers: failed.map((attempt) => attempt.name),
       runFile: resolveRunFile(artifact, env),
     };
   }
-  const output = parseReviewOutput(turn.response);
 
-  // 4. Fold the review into the ledger and decide the next step in code.
-  run.reviewer = {
-    threadId: turn.threadId ?? run.reviewer.threadId,
-    model: turn.model ?? run.reviewer.model ?? null,
-    effort: turn.effort ?? run.reviewer.effort ?? null,
-  };
-  const redactions = redacted.count + (current.redactions ?? 0);
+  // 4. Fold the reviews into the ledger and decide the next step in code.
+  const outputs = {};
+  for (const { name, turn, output } of attempts) {
+    outputs[name] = output;
+    const state = run.reviewers[name];
+    state.threadId = turn.threadId ?? state.threadId;
+    if (name === "codex") {
+      state.model = turn.model ?? state.model ?? null;
+      state.effort = turn.effort ?? state.effort ?? null;
+    }
+  }
+  const redactions = promptRedactions + (current.redactions ?? 0);
   delete current.redactions;
   if (round === 1) {
     run.original = current;
@@ -777,7 +958,7 @@ export async function runReviewRound(options) {
   if (options.closeout) {
     run.closeoutUsed = true;
   }
-  const summary = applyReview(run, output, { round, closeout: Boolean(options.closeout) });
+  const summary = applyReview(run, outputs, { round, closeout: Boolean(options.closeout) });
 
   let next;
   let outcome = null;
@@ -793,6 +974,7 @@ export async function runReviewRound(options) {
     next = "adjudicate";
   }
   const runFile = saveRun(run, env);
+  fs.rmSync(partialFile(artifact, env), { force: true });
 
   const parts = [
     summary.addressed.length ? `${summary.addressed.length} fixed` : null,
@@ -802,16 +984,17 @@ export async function runReviewRound(options) {
     summary.notes.length ? `${summary.notes.length} note(s)` : null,
     summary.suppressed ? `${summary.suppressed} repeat(s) suppressed` : null,
     summary.reappeared.length ? `fixed finding(s) reappeared (${summary.reappeared.join(", ")})` : null,
+    ...attempts.filter((attempt) => attempt.reused).map((attempt) => `reused the saved ${REVIEWER_LABELS[attempt.name]} review from the incomplete attempt`),
   ].filter(Boolean);
 
   return result(run, {
     next,
     outcome,
-    summary: `Round ${round}/${run.settings.maxRounds}${options.closeout ? " closeout" : ""}${round === 1 ? ` (reviewer ${run.reviewer.model ?? "Codex default"}/${run.reviewer.effort ?? "Codex default"})` : ""}: ${parts.join(", ") || "no findings"}.`,
+    summary: `Round ${round}/${run.settings.maxRounds}${options.closeout ? " closeout" : ""}${round === 1 ? ` (reviewer ${describeReviewers(run, "/")})` : ""}: ${parts.join(", ") || "no findings"}.`,
     blockers: run.pending.map((id) => blockerView(findById(run, id))),
     notes: summary.notes.map((id) => noteView(findById(run, id))),
     unconfirmed: summary.unconfirmed,
-    questions: output.questions,
+    questions: run.questions,
     redactions,
     stalled: summary.stalled,
   }, env, runFile);
@@ -821,16 +1004,32 @@ export async function runReviewRound(options) {
 // Report
 // ---------------------------------------------------------------------------
 
+// agy does not report the model that ran, so Gemini's is only ever "requested".
+function describeReviewers(run, separator) {
+  const { codex, gemini } = run.reviewers;
+  const primary = `${codex.model ?? "Codex default"}${separator}${codex.effort ?? "Codex default"}`;
+  return gemini ? `${primary} + Gemini (requested ${gemini.requestedModel}${gemini.dropped ? ", dropped" : ""})` : primary;
+}
+
 /** Compact final summary for the user. The run file holds the full ledger. */
 export function renderReport(run, env = process.env) {
   const kind = KINDS[run.kind];
   const lines = [];
   const status = run.outcome ?? (run.pending.length ? `AWAITING ADJUDICATION (${run.pending.join(", ")})` : "IN PROGRESS");
-  lines.push(`**${status}** — ${run.round}/${run.settings.maxRounds} round(s)${run.closeoutUsed ? " + closeout" : ""}; reviewer ${run.reviewer.model ?? "Codex default"} / ${run.reviewer.effort ?? "Codex default"}.`);
+  lines.push(`**${status}** — ${run.round}/${run.settings.maxRounds} round(s)${run.closeoutUsed ? " + closeout" : ""}; reviewer ${describeReviewers(run, " / ")}.`);
   if (run.original && run.kind !== "step") {
     const current = fs.existsSync(run.artifact) ? redactSecrets(fs.readFileSync(run.artifact, "utf8")).text : run.reviewed?.text ?? "";
     const { added, removed } = lineDelta(run.original.text, current);
     lines.push(`${path.basename(run.artifact)}: +${added} −${removed} lines since round 1.`);
+  }
+
+  if (run.reviewers.gemini && run.history.length) {
+    lines.push("", "| Reviewer | Round | Blockers | Notes | Fixes confirmed |", "| --- | --- | --- | --- | --- |");
+    for (const entry of run.history) {
+      for (const [name, counts] of Object.entries(entry.reviewers ?? {})) {
+        lines.push(`| ${REVIEWER_LABELS[name]} | ${entry.round} | ${counts.blockers} | ${counts.notes} | ${counts.confirmed} |`);
+      }
+    }
   }
 
   const group = (label, filter, render) => {

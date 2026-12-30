@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { loadRun, redactSecrets, resolveRunFile, runReviewRound, writeJsonAtomic } from "./review-loop.mjs";
+import { loadRun, migrateReviewers, newReviewers, redactSecrets, resolveRunFile, runReviewRound, writeJsonAtomic } from "./review-loop.mjs";
 
 const EXECUTION_VERSION = 1;
 // Discovery plus three reviewer-driven fix re-reviews.
@@ -62,7 +62,7 @@ export function executionKey(plan) {
 
 export function loadExecution(plan, env = process.env) {
   const file = resolveRunFile(executionKey(plan), env);
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  return fs.existsSync(file) ? migrateReviewers(JSON.parse(fs.readFileSync(file, "utf8"))) : null;
 }
 
 function saveExecution(execution, env) {
@@ -102,8 +102,8 @@ function loadOrStartExecution(options, env) {
       planHash: sha(planText),
       head: git(root, ["rev-parse", "HEAD"]).trim(),
       baseTree: snapshotTree(root),
-      reviewer: { threadId: null, model: null, effort: null },
-      settings: { model: options.settings.model, effort: options.settings.effort },
+      reviewers: newReviewers(options.settings),
+      settings: { model: options.settings.model, effort: options.settings.effort, geminiModel: options.settings.geminiModel ?? null },
       steps: {},
       startedAt: new Date().toISOString(),
     };
@@ -114,13 +114,21 @@ function loadOrStartExecution(options, env) {
 
 /**
  * Review one step's working-tree delta from the base `beginStep` recorded.
- * `final` reviews everything since the execution base. `transport` is the
- * same reviewer function `runReviewRound` takes.
+ * `final` reviews everything since the execution base. `transport` and
+ * `geminiTransport` are the reviewer functions `runReviewRound` takes.
  */
 export async function runStepRound(options) {
   const env = options.env ?? process.env;
   const root = options.root;
   const { execution, plan, planText } = loadOrStartExecution(options, env);
+
+  if (options.dropGemini) {
+    if (!execution.reviewers.gemini) {
+      throw new Error("Gemini is not part of this execution, so there is nothing to drop.");
+    }
+    execution.reviewers.gemini.dropped = true;
+    saveExecution(execution, env);
+  }
 
   const id = String(options.step);
   const stepKey = `${plan}#step-${id}`;
@@ -163,14 +171,19 @@ export async function runStepRound(options) {
     newRun: options.newStep === true,
     closeout: false,
     settings: { ...execution.settings, maxRounds: STEP_ROUNDS },
-    reviewer: execution.reviewer,
+    reviewers: execution.reviewers,
+    dropGemini: execution.reviewers.gemini?.dropped === true,
     env,
     transport: options.transport,
+    geminiTransport: options.geminiTransport,
   });
 
   const run = loadRun(stepKey, env);
   if (run) {
-    execution.reviewer = run.reviewer;
+    // A failed round leaves the earlier run on disk; it must not undo a drop.
+    const dropped = execution.reviewers.gemini?.dropped === true;
+    execution.reviewers = run.reviewers;
+    if (dropped && execution.reviewers.gemini) execution.reviewers.gemini.dropped = true;
     execution.steps[id] = {
       ...(execution.steps[id] ?? { base }),
       outcome: result.next === "done" ? result.outcome : null,

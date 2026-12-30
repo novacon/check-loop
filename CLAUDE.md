@@ -28,13 +28,13 @@ plugins/check-loop/
 
 - The session model (whatever the user selected; skills never switch it) owns plan refinement, research, execution orchestration, repository validation, and review adjudication.
 - Fresh subagents implement bounded steps and accepted fixes on `implementerModel`; null inherits the session model.
-- Codex is the adversarial reviewer. Do not hardcode a model identity into prompts or transport defaults.
+- Codex is the adversarial reviewer. Gemini is an optional second, independent reviewer in `round` and `step`, on when `geminiModel` is set. Do not hardcode a model identity into prompts or transport defaults.
 
-`scripts/lib/review-config.mjs` resolves each setting independently: invocation override → `.claude/check-loop.json` at the working directory → `~/.claude/check-loop/config.json` → defaults. `CLAUDE_CONFIG_DIR` relocates the user directory. Defaults: `{model: null, effort: null, maxRounds: 6, implementerModel: null}`. Null model/effort inherits Codex settings; null implementerModel inherits the session model; maximum rounds must be an integer from 1 through 40.
+`scripts/lib/review-config.mjs` resolves each setting independently: invocation override → `.claude/check-loop.json` at the working directory → `~/.claude/check-loop/config.json` → defaults. `CLAUDE_CONFIG_DIR` relocates the user directory. Defaults: `{model: null, effort: null, maxRounds: 6, implementerModel: null, geminiModel: null}`. Null model/effort inherits Codex settings; null implementerModel inherits the session model; null geminiModel turns Gemini off; maximum rounds must be an integer from 1 through 40.
 
-`codex-invoke.mjs config` inspects settings; setters persist only supplied keys (user-wide unless `--project`). `default` resets model/effort/implementerModel to null. `/check-loop:settings` exposes this interface to users. Reject unknown options rather than ignoring reviewer choices.
+`codex-invoke.mjs config` inspects settings; setters persist only supplied keys (user-wide unless `--project`). `default` resets model/effort/implementerModel/geminiModel to null. `/check-loop:settings` exposes this interface to users. Reject unknown options rather than ignoring reviewer choices.
 
-Every reviewer path is read-only. Explicit model/effort mismatches fail. New and resumed turns report actual settings and guard against rerouting. Native review may inherit a separate `review_model`; do not label its model with the primary thread's model when the reviewer is unknown. Setup verifies installation/authentication, not model access.
+Every reviewer path is read-only. For `agy` that means explicit deny rules on every turn, including exact paths for protected files; `--mode plan` and `--sandbox` do not prevent writes, and `regex:` read rules do not match. Refuse Gemini prompts over 180,000 bytes because `agy` truncates silently. Explicit model/effort mismatches fail. New and resumed turns report actual settings and guard against rerouting. Native review may inherit a separate `review_model`; do not label its model with the primary thread's model when the reviewer is unknown. `agy` does not report which model ran, so report Gemini's as `requestedModel`, never as confirmed. Setup verifies installation/authentication, not model access.
 
 ## Review policy
 
@@ -46,8 +46,8 @@ Evidence statuses:
 - `INFERENCE`: cited facts support an unreproduced conclusion.
 - `UNVERIFIED`: evidence is missing or inaccessible.
 
-Only independently checked `VERIFIED` critical or important findings may block. The orchestrator records `ACCEPT`, `REJECT`, or `COUNTER`. Reviewer agreement, confidence, severity, and repetition are not evidence.
-Secret or credential content is redacted from every Codex payload, including full plans, research reports, step diffs, validation output, and final review packets.
+Only independently checked `VERIFIED` critical or important findings may block. The orchestrator records `ACCEPT`, `REJECT`, or `COUNTER`. Reviewer agreement, confidence, severity, and repetition are not evidence. With two reviewers, both must finish before a round is recorded, each confirms only findings it raised, and Gemini is dropped only by the user's choice (`--drop-gemini`).
+Secret or credential content is redacted from every reviewer payload, including full plans, research reports, step diffs, validation output, and final review packets.
 Require zero exit status and a valid nonempty review response before adjudication. Result JSON contains numeric `status` and `error`; incomplete or failed output is not approval. Preserve exact reviewer citations and uncertainty labels separately from the orchestrator's decisions.
 
 
@@ -80,14 +80,14 @@ Inspect or update model, effort, and maximum plan/research rounds through the co
 
 ```bash
 # Plan or research review round (first call needs --kind and --request-file)
-node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" round --cwd /path --artifact PLAN [--kind plan|research] [--request-file F] [--adjudication-file F] [--new] [--closeout]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" round --cwd /path --artifact PLAN [--kind plan|research] [--request-file F] [--adjudication-file F] [--new] [--closeout] [--gemini-model ID|default] [--drop-gemini]
 
 # Compact summary of a review run
 node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" report --cwd /path --artifact PLAN
 
 # Execution step review: record the base before the implementer, then review the delta
 node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" step --cwd /path --plan PLAN --step N --begin
-node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" step --cwd /path --plan PLAN --step N|final [--contract-file F] [--validation-file F] [--adjudication-file F]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" step --cwd /path --plan PLAN --step N|final [--contract-file F] [--validation-file F] [--adjudication-file F] [--drop-gemini]
 
 # Free-form review turn; --thread-id continues a thread
 node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" turn --cwd /path --prompt-file FILE [--thread-id ID]
@@ -102,7 +102,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" setup [--cwd /path]
 node "${CLAUDE_PLUGIN_ROOT}/scripts/codex-invoke.mjs" config [--cwd /path]
 ```
 
-The transport spawns `codex app-server` per command, speaks JSON-RPC over stdio, and uses the local Codex OAuth session. Threads persist on disk, so `--thread-id` resumes across processes.
+The transport spawns `codex app-server` per command, speaks JSON-RPC over stdio, and uses the local Codex OAuth session. Threads persist on disk, so `--thread-id` resumes across processes. The Gemini transport (`scripts/lib/gemini.mjs`) runs the unmodified `agy` CLI headless, once per turn, and resumes by conversation ID.
 
 ## Validation
 
@@ -123,4 +123,4 @@ Keep these values synchronized:
 3. `plugins/check-loop/plugin.json` → `version`
 4. `package.json` → `version` (pi package manifest)
 
-Current version: **5.3.0**
+Current version: **5.4.0**
